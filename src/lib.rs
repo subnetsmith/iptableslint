@@ -297,7 +297,7 @@ pub fn audit(set: &Ruleset) -> Vec<Finding> {
         out.push(Finding {
             severity: Severity::High,
             line: None,
-            message: "INPUT lets in anything not blocked (policy ACCEPT, no catch-all DROP); \
+            message: "INPUT lets in anything not blocked (no DROP policy or catch-all DROP); \
                       set the policy to DROP and allow only what you need"
                 .into(),
         });

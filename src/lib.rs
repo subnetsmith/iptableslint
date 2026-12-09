@@ -411,3 +411,111 @@ pub fn read_capped(reader: impl Read) -> Result<String, String> {
     }
     String::from_utf8(buf).map_err(|_| "input is not UTF-8 text".to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(text: &str) -> Vec<Finding> {
+        audit(&parse(text).unwrap())
+    }
+
+    fn has(f: &[Finding], sev: Severity, needle: &str) -> bool {
+        f.iter().any(|x| x.severity == sev && x.message.contains(needle))
+    }
+
+    #[test]
+    fn good_ruleset_has_no_findings() {
+        assert_eq!(run(include_str!("../examples/good.rules")), vec![]);
+    }
+
+    #[test]
+    fn docker_ports_that_skip_ufw_are_found() {
+        let f = run(include_str!("../examples/docker-host.rules"));
+        assert!(has(&f, Severity::Medium, "port 8080 to 172.17.0.2:80"));
+        assert!(has(&f, Severity::High, "port 6379 (Redis)"));
+        // Bound to 127.0.0.1: not reachable from outside.
+        assert!(!f.iter().any(|x| x.message.contains("5432")));
+        // MySQL is limited to the LAN with -s; SSH from anywhere is only low.
+        assert!(!f.iter().any(|x| x.message.contains("3306")));
+        assert!(has(&f, Severity::Low, "port 22 (SSH)"));
+        assert_eq!(f.len(), 3, "{f:#?}");
+    }
+
+    #[test]
+    fn docker_user_rules_silence_the_bypass_warning() {
+        let text = include_str!("../examples/docker-host.rules").replace(
+            "-A DOCKER-USER -j RETURN",
+            "-A DOCKER-USER ! -s 192.168.1.0/24 -j DROP\n-A DOCKER-USER -j RETURN",
+        );
+        assert!(!run(&text).iter().any(|x| x.message.contains("Docker publishes")));
+    }
+
+    #[test]
+    fn open_box_findings() {
+        let f = run(include_str!("../examples/open-box.rules"));
+        assert!(has(&f, Severity::High, "INPUT lets in anything"));
+        assert!(has(&f, Severity::Medium, "FORWARD lets anything through"));
+        assert!(has(&f, Severity::High, "port 2375 (Docker API without TLS)"));
+        assert!(has(&f, Severity::Medium, "port 5900 (VNC)"));
+        assert!(has(&f, Severity::Low, "1 rule(s) in INPUT after line 7 can never run"));
+        // The dead telnet DROP must not be judged.
+        assert!(!f.iter().any(|x| x.message.contains("Telnet")));
+    }
+
+    #[test]
+    fn drop_policy_without_replies_or_loopback() {
+        let f = run("*filter\n:INPUT DROP [0:0]\n-A INPUT -p tcp --dport 443 -j ACCEPT\nCOMMIT\n");
+        assert!(has(&f, Severity::Medium, "ESTABLISHED"));
+        assert!(has(&f, Severity::Low, "-i lo"));
+    }
+
+    #[test]
+    fn catch_all_drop_counts_like_a_drop_policy() {
+        let f = run("*filter\n:INPUT ACCEPT [0:0]\n-A INPUT -i lo -j ACCEPT\n-A INPUT -m state --state ESTABLISHED -j ACCEPT\n-A INPUT -j REJECT\nCOMMIT\n");
+        assert_eq!(f, vec![]);
+    }
+
+    #[test]
+    fn negated_source_is_still_open_and_vpn_interface_is_not() {
+        let f = run("*filter\n:INPUT ACCEPT [0:0]\n-A INPUT ! -s 10.0.0.0/8 -p tcp --dport 6379 -j ACCEPT\n-A INPUT -i tailscale0 -p tcp --dport 27017 -j ACCEPT\n-A INPUT -j DROP\nCOMMIT\n");
+        assert!(has(&f, Severity::High, "6379"));
+        assert!(!f.iter().any(|x| x.message.contains("27017")));
+    }
+
+    #[test]
+    fn same_chain_name_in_two_tables_is_kept_apart() {
+        // nat INPUT ends with an ACCEPT; that must not make filter INPUT rules "dead".
+        let text = "*nat\n:INPUT ACCEPT [0:0]\n-A INPUT -j ACCEPT\nCOMMIT\n*filter\n:INPUT ACCEPT [0:0]\n-A INPUT -p tcp --dport 445 -j ACCEPT\n-A INPUT -j DROP\nCOMMIT\n";
+        let f = run(text);
+        assert!(has(&f, Severity::High, "445 (SMB)"));
+    }
+
+    #[test]
+    fn counters_and_quotes_parse() {
+        let set = parse("*filter\n:INPUT DROP [5:300]\n[3:180] -A INPUT -m comment --comment \"a \\\"b\\\" c\" -j ACCEPT\nCOMMIT\n").unwrap();
+        assert_eq!(set.rules[0].args, ["-m", "comment", "--comment", "a \"b\" c", "-j", "ACCEPT"]);
+    }
+
+    #[test]
+    fn bad_input_is_rejected_with_a_line_number() {
+        assert!(parse("").unwrap_err().contains("no tables"));
+        assert!(parse("PermitRootLogin yes\n").unwrap_err().contains("line 1"));
+        assert!(parse("-A INPUT -j ACCEPT\n").unwrap_err().contains("outside a *table"));
+        assert!(parse("*filter\n-A INPUT -m comment --comment \"oops\n").unwrap_err().contains("unclosed quote"));
+        assert!(parse("*filter\n:INPUT\n").unwrap_err().contains("line 2"));
+    }
+
+    #[test]
+    fn weird_ports_do_not_crash() {
+        let f = run("*filter\n:INPUT ACCEPT [0:0]\n-A INPUT -p tcp --dport ssh -j ACCEPT\n-A INPUT -p tcp ! --dport 22 -j ACCEPT\n-A INPUT -j DROP\nCOMMIT\n");
+        assert!(!f.iter().any(|x| x.message.contains("port")), "{f:#?}");
+    }
+
+    #[test]
+    fn read_capped_rejects_big_and_binary_input() {
+        let big = vec![b'#'; MAX_BYTES as usize + 1];
+        assert!(read_capped(&big[..]).unwrap_err().contains("bigger"));
+        assert!(read_capped(&[0xff, 0xfe, 0x00][..]).unwrap_err().contains("UTF-8"));
+    }
+}

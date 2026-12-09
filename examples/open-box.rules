@@ -1,0 +1,9 @@
+*filter
+:INPUT ACCEPT [0:0]
+:FORWARD ACCEPT [0:0]
+:OUTPUT ACCEPT [0:0]
+-A INPUT -p tcp --dport 2375 -j ACCEPT
+-A INPUT -p tcp -m multiport --dports 5900:5910 -m comment --comment "vnc for \"remote\" help" -j ACCEPT
+-A INPUT -j ACCEPT
+-A INPUT -p tcp --dport 23 -j DROP
+COMMIT

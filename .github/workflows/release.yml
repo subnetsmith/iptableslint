@@ -1,0 +1,36 @@
+name: release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  create:
+    runs-on: ubuntu-latest
+    steps:
+      - run: gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes "Ready-to-run programs. Download the one for your system; no Rust needed."
+        env:
+          GH_TOKEN: ${{ github.token }}
+  build:
+    needs: create
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            asset: iptableslint-linux-x86_64
+          - os: windows-latest
+            asset: iptableslint-windows-x86_64.exe
+          - os: macos-latest
+            asset: iptableslint-macos-arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --release --locked
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          src=target/release/iptableslint
+          if [ "$RUNNER_OS" = Windows ]; then src=$src.exe; fi
+          cp "$src" "${{ matrix.asset }}"
+          gh release upload "$GITHUB_REF_NAME" "${{ matrix.asset }}"

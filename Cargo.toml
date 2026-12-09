@@ -1,0 +1,12 @@
+[package]
+name = "iptableslint"
+version = "0.1.0"
+edition = "2021"
+description = "Read iptables-save output and flag risky firewall rules, including Docker ports that bypass UFW"
+license = "MIT"
+repository = "https://github.com/subnetsmith/iptableslint"
+readme = "README.md"
+keywords = ["iptables", "firewall", "docker", "ufw", "security"]
+categories = ["command-line-utilities"]
+
+[dependencies]

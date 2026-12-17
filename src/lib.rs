@@ -85,7 +85,25 @@ impl Rule {
     }
 
     pub fn is_unconditional(&self) -> bool {
-        !self.args.iter().any(|a| MATCH_OPTS.contains(&a.as_str()))
+        // `-m comment` only labels a rule; it does not narrow what it matches.
+        !self.args.iter().enumerate().any(|(i, a)| {
+            MATCH_OPTS.contains(&a.as_str()) && !(a == "-m" && self.args.get(i + 1).is_some_and(|m| m == "comment"))
+        })
+    }
+
+    /// "tcp", "udp" or "all" when the rule matches new connections to every port
+    /// from anywhere, like `-p tcp -j ACCEPT`. Any option we do not know may
+    /// narrow the rule (an interface, an address, a time), so then it is None.
+    fn every_port(&self) -> Option<&str> {
+        let known = ["-p", "-m", "--comment", "--state", "--ctstate", "-j"];
+        if self.is_unconditional() || self.args.iter().any(|a| a == "!" || (a.starts_with('-') && !known.contains(&a.as_str()))) {
+            return None;
+        }
+        let modules = ["comment", "tcp", "udp", "state", "conntrack"];
+        let plain = self.args.windows(2).all(|w| w[0] != "-m" || modules.contains(&w[1].as_str()));
+        let new = self.opt(&["--state", "--ctstate"]).map_or(true, |(_, s)| s.contains("NEW"));
+        let proto = self.opt(&["-p"]).map_or("all", |(_, p)| p);
+        (plain && new && ["tcp", "udp", "all"].contains(&proto)).then_some(proto)
     }
 
     fn is_terminal(&self) -> bool {
@@ -346,6 +364,14 @@ pub fn audit(set: &Ruleset) -> Vec<Finding> {
         if r.target() != Some("ACCEPT") || !r.open_to_anyone() {
             continue;
         }
+        if let Some(proto) = r.every_port() {
+            let what = if proto == "all" { "every port".to_string() } else { format!("every {proto} port") };
+            out.push(Finding {
+                severity: Severity::High,
+                line: Some(r.line),
+                message: format!("{} accepts {what} from any address; add --dport for the ports you need", r.chain),
+            });
+        }
         let Some(ports) = r.dports() else { continue };
         for (port, name, sev) in risky_ports_in(&ports) {
             out.push(Finding {
@@ -474,6 +500,26 @@ mod tests {
     fn catch_all_drop_counts_like_a_drop_policy() {
         let f = run("*filter\n:INPUT ACCEPT [0:0]\n-A INPUT -i lo -j ACCEPT\n-A INPUT -m state --state ESTABLISHED -j ACCEPT\n-A INPUT -j REJECT\nCOMMIT\n");
         assert_eq!(f, vec![]);
+    }
+
+    #[test]
+    fn comment_on_the_catch_all_drop_does_not_hide_it() {
+        let f = run("*filter\n:INPUT ACCEPT [0:0]\n-A INPUT -i lo -j ACCEPT\n-A INPUT -m state --state ESTABLISHED -j ACCEPT\n-A INPUT -m comment --comment \"drop the rest\" -j DROP\nCOMMIT\n");
+        assert_eq!(f, vec![]);
+    }
+
+    #[test]
+    fn accepting_every_port_is_found() {
+        let with = |rule: &str| {
+            run(&format!("*filter\n:INPUT DROP [0:0]\n-A INPUT -i lo -j ACCEPT\n-A INPUT -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT\n-A INPUT {rule} -j ACCEPT\nCOMMIT\n"))
+        };
+        assert!(has(&with("-p tcp"), Severity::High, "every tcp port"));
+        assert!(has(&with("-p udp -m comment --comment \"games\""), Severity::High, "every udp port"));
+        assert!(has(&with("-m conntrack --ctstate NEW"), Severity::High, "accepts every port"));
+        // Each of these is narrower than "everything from anyone".
+        for ok in ["-s 192.168.1.0/24 -p tcp", "-i eth1 -p tcp", "-p icmp", "-p tcp -m tcp --dport 443", "-d 224.0.0.251/32 -p udp"] {
+            assert_eq!(with(ok), vec![], "{ok}");
+        }
     }
 
     #[test]

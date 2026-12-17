@@ -4,13 +4,10 @@
 
 Reads the output of `iptables-save` and lists firewall rules that leave a Linux box more open than you think, including Docker ports that skip UFW.
 
-```
-$ iptableslint examples/docker-host.rules
-HIGH    line 13   Docker publishes tcp port 6379 (Redis) to 172.17.0.3:6379 and DOCKER-USER is empty: this skips your INPUT/UFW rules; bind it to 127.0.0.1 or filter it in DOCKER-USER
-MEDIUM  line 12   Docker publishes tcp port 8080 to 172.17.0.2:80 and DOCKER-USER is empty: this skips your INPUT/UFW rules; bind it to 127.0.0.1 or filter it in DOCKER-USER
-LOW     line 24   INPUT accepts port 22 (SSH) from any address; limit it with -s to your LAN or VPN
-3 finding(s): 1 high, 1 medium, 1 low
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/demo-dark.svg">
+  <img alt="Terminal: iptableslint examples/docker-host.rules, with its real output on the included sample: Docker publishes Redis past the firewall" src="docs/demo-light.svg">
+</picture>
 
 ## Install
 
@@ -67,7 +64,7 @@ Docker writes its own iptables rules, and published ports go through FORWARD, no
 - Parses `iptables-save` text: `*table` blocks, `:CHAIN POLICY` lines and `-A CHAIN ...` rules, keeping quoted comments whole and skipping `-c` counters.
 - Works out what happens to a packet no rule matched: the chain policy, unless an earlier rule with no conditions (`-A INPUT -j DROP`) catches everything first. Rules after such a catch-all can never run, so they are reported and then ignored.
 - With a default drop it checks for the two rules people forget: accept `ESTABLISHED,RELATED` replies and accept loopback (`-i lo`).
-- Looks at ACCEPT rules in INPUT and in chains named like `*input*` (UFW's `ufw-user-input`) for admin and database ports with no `-s`, ipset or MAC limit. Loopback and VPN interfaces (`wg*`, `tun*`, `tailscale*`, `zt*`) count as limited.
+- Looks at ACCEPT rules in INPUT and in chains named like `*input*` (UFW's `ufw-user-input`) for admin and database ports, or every port at once (`-p tcp -j ACCEPT`), with no `-s`, ipset or MAC limit. Loopback and VPN interfaces (`wg*`, `tun*`, `tailscale*`, `zt*`) count as limited.
 - For Docker, reads the `DNAT` rules in the nat table's `DOCKER` chain (one per published port). If the filter table's `DOCKER-USER` chain does nothing but `RETURN`, each port not bound to 127.0.0.1 is reported.
 
 ## Limits
@@ -75,6 +72,7 @@ Docker writes its own iptables rules, and published ports go through FORWARD, no
 - It reads a saved ruleset, not the kernel. Run it again after changes.
 - It does not read nftables-native rules (`nft list ruleset`). On nftables systems with the `iptables-nft` layer, `iptables-save` still works.
 - It cannot tell which interface faces the internet, so a rule like `-i eth1 --dport 3306` still counts as open.
+- It does not follow jumps: if INPUT sends everything to your own chain and that chain drops it, INPUT is still reported as open.
 - `! --dport` rules and named ports (`--dport ssh`) are not checked for risky ports.
 - If `DOCKER-USER` has any rule, it assumes you filter there and stays quiet; it does not check that the rules cover every port.
 
